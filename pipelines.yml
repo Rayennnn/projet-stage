@@ -1,0 +1,75 @@
+# Exemple de référentiel déclaratif.
+#
+# C'est tout ce qu'il faut pour livrer un pipeline : pas de code, pas de script
+# à recopier. Le moteur lit ce fichier, choisit les bonnes classes et exécute.
+#
+# Les secrets ne sont JAMAIS écrits ici : on référence une variable
+# d'environnement avec ${NOM_DE_VARIABLE}, résolue au moment du run.
+
+pipelines:
+  # 1 — Base SQL, en incrémental et en merge.
+  - name: clients_postgres
+    description: Référentiel clients, rafraîchi toutes les heures
+    source:
+      type: sql
+      options:
+        connection_string: postgresql://analytics:${PG_PASSWORD}@db.interne:5432/crm
+        schema: public
+        table_names:
+          - clients
+          - adresses
+        backend: pyarrow
+      hints:
+        write_disposition: merge
+        primary_key:
+          - id
+        incremental:
+          cursor_path: updated_at
+          initial_value: "2026-01-01"
+    destination:
+      type: duckdb
+      dataset_name: staging_crm
+      options:
+        database_path: ./data/warehouse.duckdb
+
+  # 2 — API REST paginée. Même structure, autre type : c'est tout l'intérêt.
+  - name: factures_api
+    description: Facturation via l'API du prestataire
+    source:
+      type: rest_api
+      options:
+        base_url: https://api.prestataire.com/v2/
+        endpoints:
+          - invoices
+          - customers
+        auth_type: bearer
+        token: ${PRESTATAIRE_API_TOKEN}
+        page_size: 200
+      hints:
+        write_disposition: merge
+        primary_key:
+          - id
+    destination:
+      type: duckdb
+      dataset_name: staging_facturation
+      options: {}
+
+  # 3 — Fichiers déposés sur S3. Pour passer en BigQuery, seule la section
+  #     `destination` change : la source ne bouge pas.
+  - name: ventes_exports
+    description: Exports quotidiens du terrain
+    source:
+      type: filesystem
+      options:
+        bucket_url: s3://exports-terrain/ventes/
+        file_format: csv
+        file_glob: "**/*.csv"
+        table_name: ventes
+        aws_access_key_id: ${AWS_ACCESS_KEY_ID}
+        aws_secret_access_key: ${AWS_SECRET_ACCESS_KEY}
+      hints:
+        write_disposition: append
+    destination:
+      type: duckdb
+      dataset_name: staging_ventes
+      options: {}
