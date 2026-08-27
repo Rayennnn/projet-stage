@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.domain.write_disposition_advisor import load_strategy_catalog
 from app.engine import sources as _sources  # noqa: F401 — peuple SOURCE_REGISTRY
 from app.engine.config import SourceHints
 from app.engine.destinations.resolver import destination_catalog
@@ -20,5 +21,6 @@ def get_catalog() -> dict[str, Any]:
         "sources": source_catalog(),
         "destinations": destination_catalog(),
         "write_dispositions": ["append", "replace", "merge"],
+        "load_strategies": load_strategy_catalog(),
         "hints_defaults": SourceHints().model_dump(mode="json"),
     }

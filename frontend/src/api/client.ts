@@ -97,14 +97,16 @@ export const api = {
     messages?: ChatMessage[];
     current_config?: PipelineConfig | null;
     run_error?: string | null;
+    thread_id?: string;
   }) =>
     request<NlPipelineGeneration>("/nl-pipelines/chat", {
       method: "POST",
       body: JSON.stringify({
-        message: payload.message,
+        ...payload,
         messages: payload.messages ?? [],
         current_config: payload.current_config ?? null,
         run_error: payload.run_error ?? null,
+        thread_id: payload.thread_id ?? "default",
       }),
     }),
 

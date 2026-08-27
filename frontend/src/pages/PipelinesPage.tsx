@@ -75,7 +75,13 @@ export function PipelinesPage() {
 
       {pipelines && pipelines.length > 0 && (
         <div className="flow-list">
-          {pipelines.map((pipeline) => (
+          {[...pipelines]
+            .sort((a, b) => {
+              const dateA = a.last_run?.started_at ? new Date(a.last_run.started_at).getTime() : 0;
+              const dateB = b.last_run?.started_at ? new Date(b.last_run.started_at).getTime() : 0;
+              return dateB - dateA;
+            })
+            .map((pipeline) => (
             <FlowRow
               key={pipeline.id}
               pipeline={pipeline}

@@ -11,6 +11,18 @@ class TestCatalogue:
 
         types = {entry["type"] for entry in catalog["sources"]}
         assert types == {"sql", "rest_api", "filesystem"}
+        assert catalog["write_dispositions"] == ["append", "replace", "merge"]
+        assert [item["value"] for item in catalog["load_strategies"]["append"]] == ["insert_only"]
+        assert [item["value"] for item in catalog["load_strategies"]["merge"]] == [
+            "delete_insert",
+            "scd2",
+            "upsert",
+        ]
+        assert [item["value"] for item in catalog["load_strategies"]["replace"]] == [
+            "truncate_and_insert",
+            "insert_from_staging",
+            "staging_optimized",
+        ]
 
         sql = next(e for e in catalog["sources"] if e["type"] == "sql")
         connection = next(o for o in sql["options"] if o["name"] == "connection_string")

@@ -12,21 +12,21 @@ def _service(monkeypatch, answer: dict) -> NLPipelineService:
 
 def test_extracts_a_simple_filesystem_pipeline(monkeypatch) -> None:
     answer = {"name": "clients_csv", "source": {"type": "filesystem", "options": {"bucket_url": "file:///exports", "file_format": "csv", "table_name": "clients"}, "hints": {"write_disposition": "append", "primary_key": []}}, "destination": {"type": "duckdb", "dataset_name": "staging", "options": {}}}
-    result = _service(monkeypatch, answer).generate("Charge les clients CSV")
+    result = _service(monkeypatch, answer).generate("Charge les clients CSV en mode append")
     assert result["config"]["source"]["type"] == "filesystem"
     assert result["missing_fields"] == []
 
 
 def test_reports_missing_fields_for_merge(monkeypatch) -> None:
     answer = {"name": "clients_sql", "source": {"type": "sql", "options": {"connection_string": "sqlite:///source.db", "table_names": ["clients"]}, "hints": {"write_disposition": "merge", "primary_key": []}}, "destination": {"type": "duckdb", "dataset_name": "staging", "options": {}}}
-    result = _service(monkeypatch, answer).generate("Synchronise clients")
+    result = _service(monkeypatch, answer).generate("Synchronise clients en mode merge")
     assert "source.hints.primary_key" in result["missing_fields"]
     assert result["yaml"] is None
 
 
 def test_generates_schema_compliant_yaml(monkeypatch) -> None:
     answer = {"name": "clients_sql", "description": "Clients vers DuckDB", "source": {"type": "sql", "options": {"connection_string": "sqlite:///source.db", "table_names": ["clients"]}, "hints": {"write_disposition": "merge", "primary_key": ["id"], "incremental": None}}, "destination": {"type": "duckdb", "dataset_name": "staging", "options": {}}}
-    result = _service(monkeypatch, answer).generate("Synchronise clients")
+    result = _service(monkeypatch, answer).generate("Synchronise clients en mode merge")
     assert result["yaml"] is not None
     assert "pipelines:" in result["yaml"]
     assert "primary_key:" in result["yaml"]
@@ -42,7 +42,7 @@ def test_normalizes_llm_hint_sentinels(monkeypatch) -> None:
         },
         "destination": {"type": "duckdb", "dataset_name": "staging", "options": {}},
     }
-    result = _service(monkeypatch, answer).generate("Charge les clients CSV")
+    result = _service(monkeypatch, answer).generate("Charge les clients CSV en mode append")
     assert result["validation_errors"] == {}
     assert result["config"]["source"]["hints"]["primary_key"] == []
     assert result["config"]["source"]["hints"]["incremental"] is None
@@ -63,7 +63,7 @@ def test_strips_connection_string_from_duckdb_destination(monkeypatch) -> None:
             "options": {"connection_string": "sqlite:///source.db"},
         },
     }
-    result = _service(monkeypatch, answer).generate("Synchronise clients")
+    result = _service(monkeypatch, answer).generate("Synchronise clients en mode append")
     assert result["validation_errors"] == {}
     assert "connection_string" not in result["config"]["destination"]["options"]
     assert result["yaml"] is not None
@@ -80,7 +80,7 @@ def test_moves_root_connection_string_under_source(monkeypatch) -> None:
         },
         "destination": {"type": "duckdb", "dataset_name": "staging", "options": {}},
     }
-    result = _service(monkeypatch, answer).generate("Synchronise clients")
+    result = _service(monkeypatch, answer).generate("Synchronise clients en mode append")
     assert result["validation_errors"] == {}
     assert result["config"]["source"]["options"]["connection_string"] == "sqlite:///source.db"
     assert result["yaml"] is not None
@@ -96,7 +96,7 @@ def test_moves_root_hints_under_source(monkeypatch) -> None:
         },
         "destination": {"type": "duckdb", "dataset_name": "staging", "options": {}},
     }
-    result = _service(monkeypatch, answer).generate("Charge les clients CSV")
+    result = _service(monkeypatch, answer).generate("Charge les clients CSV en mode append")
     assert result["validation_errors"] == {}
     assert result["config"]["source"]["hints"]["write_disposition"] == "append"
     assert "hints" not in result["config"]
@@ -196,7 +196,7 @@ def test_analyze_run_error_suggests_encoding_fix() -> None:
     assert "source.options.encoding" in fields
 
 
-def test_apply_heuristic_fixes_sets_latin1() -> None:
+def test_apply_heuristic_fixes_sets_utf8sig() -> None:
     from app.domain.error_suggestions import apply_heuristic_fixes
     config = {
         "source": {
@@ -213,7 +213,41 @@ def test_apply_heuristic_fixes_sets_latin1() -> None:
         }
     ]
     fixed = apply_heuristic_fixes(config, suggestions)
-    assert fixed["source"]["options"]["encoding"] == "latin1"
+    assert fixed["source"]["options"]["encoding"] == "utf-8-sig"
+
+
+def test_analyze_run_error_suggests_delimiter_fix() -> None:
+    config = {
+        "source": {
+            "type": "filesystem",
+            "options": {"bucket_url": "file:///exports", "file_format": "csv", "table_name": "clients"},
+        },
+        "destination": {"type": "duckdb", "dataset_name": "staging"},
+    }
+    suggestions = analyze_run_error("Error tokenizing data. C error: Expected 1 fields in line 419, saw 2", config)
+    fields = [item["field"] for item in suggestions]
+    assert "source.options.delimiter" in fields
+
+
+def test_apply_heuristic_fixes_sets_delimiter() -> None:
+    from app.domain.error_suggestions import apply_heuristic_fixes
+    config = {
+        "source": {
+            "type": "filesystem",
+            "options": {"bucket_url": "file:///exports", "file_format": "csv", "table_name": "clients"},
+        },
+        "destination": {"type": "duckdb", "dataset_name": "staging"},
+    }
+    suggestions = [
+        {
+            "field": "source.options.delimiter",
+            "issue": "DelimiterError",
+            "suggestion": "replace",
+        }
+    ]
+    fixed = apply_heuristic_fixes(config, suggestions)
+    assert fixed["source"]["options"]["delimiter"] == ";"
+
 
 
 

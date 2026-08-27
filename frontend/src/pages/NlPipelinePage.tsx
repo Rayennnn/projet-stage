@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useMemo } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import {
@@ -9,13 +9,14 @@ import {
   type SuggestedChange,
 } from "../api/types";
 import { YamlPreview } from "../components/YamlPreview";
+import { toYaml } from "../lib/yaml";
 
 const AUTO_ANALYZE = "__AUTO_ANALYZE__";
 
 const WELCOME: ChatMessage = {
   role: "assistant",
   content:
-    "Bonjour ! Je suis votre assistant de configuration de pipeline. Décrivez votre besoin : source (SQL, API REST, Fichiers), destination, mode de chargement (append, merge, replace), clés et pagination.\n\nEn cas d'erreur de connexion ou de chargement, je vous proposerai immédiatement d'ajuster la configuration pour que tout fonctionne correctement.",
+    "Bonjour ! Je suis votre assistant de configuration de pipeline. Décrivez votre besoin : source (SQL, API REST, Fichiers), destination, mode de chargement (append, merge, replace) et son type (insert only, upsert, SCD2, truncate…). Je poserai une question à la fois si la stratégie n'est pas encore claire.\n\nEn cas d'erreur de connexion ou de chargement, je vous proposerai immédiatement d'ajuster la configuration pour que tout fonctionne correctement.",
 };
 
 interface PresetPrompt {
@@ -135,11 +136,21 @@ export function NlPipelinePage() {
 
   useEffect(() => {
     if (bootstrapped || !pipelineIdParam || !bootstrapPipeline) return;
+    // Si un runId est fourni, on doit impérativement attendre qu'il soit chargé
+    // pour ne pas évaluer `error` à null par erreur (race condition).
+    if (runIdParam && !bootstrapRun) return;
+
     const error = bootstrapRun?.error ?? null;
     setRunError(error);
+    
+    // Pré-remplir le prompt avec l'erreur pour faciliter la correction
+    if (error) {
+      setInput(`Corrige l'erreur d'exécution suivante :\n${error}\n\n[Indiquez ici ce que vous souhaitez changer dans la configuration]`);
+    }
+    
     setResult({
       config: bootstrapPipeline.config,
-      yaml: null,
+      yaml: toYaml(bootstrapPipeline.config),
       missing_fields: [],
       questions: [],
       validation_errors: {},
@@ -163,6 +174,8 @@ export function NlPipelinePage() {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
   }, [messages, result, suggestions]);
 
+  const threadId = useMemo(() => crypto.randomUUID(), []);
+
   const chat = useMutation({
     mutationFn: (payload: { message: string; silent?: boolean }) =>
       api.chatPipeline({
@@ -172,6 +185,7 @@ export function NlPipelinePage() {
           : messages.filter((item) => item !== WELCOME),
         current_config: result?.config ?? bootstrapPipeline?.config ?? null,
         run_error: runError,
+        thread_id: threadId,
       }),
     onMutate: (payload) => {
       if (!payload.silent) {
@@ -181,16 +195,45 @@ export function NlPipelinePage() {
       setBanner(null);
     },
     onSuccess: (generation, payload) => {
-      setResult(generation);
+      if (payload.silent) {
+        // Auto-analyse : on préserve la config et le YAML du pipeline d'origine,
+        // on ne prend que les suggestions et le message de l'assistant.
+        setResult((prev) => ({
+          ...prev!,
+          config: prev?.config ?? generation.config,
+          yaml: prev?.yaml ?? generation.yaml,
+          missing_fields: generation.missing_fields,
+          questions: generation.questions,
+          validation_errors: generation.validation_errors,
+          assistant_message: generation.assistant_message,
+          suggested_changes: generation.suggested_changes,
+          messages: generation.messages,
+        }));
+        setAnalyzedError(runError);
+      } else {
+        // Interaction utilisateur : on prend la config renvoyée par le backend,
+        // et on génère le YAML côté client si le backend n'en renvoie pas.
+        setResult((prev) => ({
+          ...generation,
+          config: generation.config ?? prev?.config ?? null,
+          yaml:
+            generation.yaml ??
+            (generation.missing_fields.length
+              ? prev?.yaml ?? null
+              : generation.config
+                ? toYaml(generation.config)
+                : null),
+        }));
+      }
       setSuggestions(generation.suggested_changes ?? []);
       if (generation.messages.length) {
         setMessages([WELCOME, ...generation.messages]);
       }
+    },
+    onError: (error, payload) => {
       if (payload.silent && runError) {
         setAnalyzedError(runError);
       }
-    },
-    onError: (error, payload) => {
       if (!payload.silent) {
         setMessages((prev) => [
           ...prev,
@@ -317,7 +360,7 @@ export function NlPipelinePage() {
 
   const approve = useMutation({
     mutationFn: (decision: "approve" | "reject") =>
-      api.resumeApproval("default", decision),
+      api.resumeApproval(threadId, decision),
     onSuccess: (generation) => {
       setResult(generation);
       setSuggestions(generation.suggested_changes ?? []);
@@ -580,8 +623,13 @@ export function NlPipelinePage() {
             <span className="eyebrow">Aperçu temps réel</span>
             <h3>YAML Généré</h3>
           </div>
-          {result?.yaml ? (
-            <YamlPreview content={result.yaml} />
+          {(result?.yaml || result?.config) ? (
+            <YamlPreview
+              content={
+                result.yaml ??
+                (result.missing_fields?.length ? "" : result.config ? toYaml(result.config) : "")
+              }
+            />
           ) : (
             <div className="yaml__empty">
               <p className="muted">Le code YAML validé apparaîtra ici au fil de la discussion.</p>

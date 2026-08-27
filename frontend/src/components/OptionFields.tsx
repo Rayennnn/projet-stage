@@ -77,9 +77,9 @@ export function OptionFields({
   );
 }
 
-/** Obligatoire, ou sans défaut utilisable : l'utilisateur doit le voir. */
+/** Obligatoire, ou marqué comme essentiel, ou sans défaut utilisable : l'utilisateur doit le voir. */
 function isEssential(field: OptionField): boolean {
-  return field.required || field.default === null || field.default === undefined;
+  return field.required || field.essential === true || field.default === null || field.default === undefined;
 }
 
 function Field({

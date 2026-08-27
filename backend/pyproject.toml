@@ -4,7 +4,8 @@ version = "0.1.0"
 description = "Moteur générique d'ingestion de données : une configuration, N pipelines."
 requires-python = ">=3.11"
 dependencies = [
-    "dlt[duckdb,filesystem,sql_database]>=1.29",
+    # Moteur dlt avec extras DuckDB, Filesystem, SQL Database et Postgres
+    "dlt[duckdb,filesystem,sql_database,postgres]>=1.29",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
     "pydantic>=2.9",
@@ -13,8 +14,13 @@ dependencies = [
     "pyyaml>=6.0",
     "httpx>=0.27",
     "langgraph>=0.2",
+    "langgraph-checkpoint-sqlite>=2.0",
     # Requis par les lecteurs de fichiers de dlt (read_csv, read_jsonl).
     "pandas>=2.0",
+    # Driver PostgreSQL pour les destinations Postgres.
+    "psycopg2-binary>=2.9",
+    # Auto-détection robuste des encodages de fichiers (Latin-1, CP1252, UTF-8).
+    "charset-normalizer>=3.4",
     # Driver ODBC pour SQL Server (mssql+pyodbc).
     "pyodbc>=5.0",
 ]

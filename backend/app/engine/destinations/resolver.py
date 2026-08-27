@@ -57,7 +57,11 @@ def _duckdb(options: dict[str, Any]) -> Any:
 
 
 def _postgres(options: dict[str, Any]) -> Any:
-    return dlt_destinations.postgres(credentials=options["connection_string"])
+    conn_str = options["connection_string"]
+    if isinstance(conn_str, str) and conn_str.startswith("postgres") and "client_encoding" not in conn_str.lower():
+        sep = "&" if "?" in conn_str else "?"
+        conn_str = f"{conn_str}{sep}client_encoding=utf8"
+    return dlt_destinations.postgres(credentials=conn_str)
 
 
 def _bigquery(options: dict[str, Any]) -> Any:

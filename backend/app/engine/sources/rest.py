@@ -7,6 +7,7 @@ from typing import Any
 from dlt.extract.source import DltSource
 from dlt.sources.rest_api import rest_api_source
 
+from app.engine.config import dlt_write_disposition
 from app.engine.options import OptionField, OptionSchema
 from app.engine.sources.base import BaseSource
 from app.engine.sources.registry import register_source
@@ -195,7 +196,7 @@ class RestAPISource(BaseSource):
 
     def _apply_hints(self, source: DltSource) -> None:
         """Applique les hints sauf l'incrémental (déjà configuré sur l'endpoint)."""
-        hints: dict[str, Any] = {"write_disposition": self.hints.write_disposition}
+        hints: dict[str, Any] = {"write_disposition": dlt_write_disposition(self.hints)}
 
         if self.hints.primary_key:
             hints["primary_key"] = list(self.hints.primary_key)

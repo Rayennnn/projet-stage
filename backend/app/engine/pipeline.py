@@ -98,24 +98,129 @@ class GenericPipeline:
         )
 
         try:
-            # `build()` est dans le try : certains connecteurs ouvrent la
-            # connexion dès la construction. Une source injoignable doit
-            # produire un run en échec, historisable, pas une exception.
+            # Nettoyage des packages en attente d'un run précédent échoué :
+            if hasattr(pipeline, "abort_packages"):
+                pipeline.abort_packages()
+            else:
+                pipeline.drop_pending_packages()
+
             pipeline.run(self.source.build(), **load_options)
         except Exception as exc:  # noqa: BLE001 — historisé, pas propagé
-            return RunResult(
-                pipeline_name=self.config.name,
-                succeeded=False,
-                started_at=started_at,
-                duration_seconds=time.time() - started_at,
-                dataset_name=self.config.destination.dataset_name,
-                destination_type=self.config.destination.type,
-                error=str(exc),
-            )
+            err_msg = str(exc)
+            healed = False
+
+            # Auto-healing 1 : UnboundColumnException ou NOT NULL constraint sur primary_key
+            if ("UnboundColumnException" in err_msg or "NOT NULL constraint failed" in err_msg) and self.config.source.type == "filesystem":
+                try:
+                    if hasattr(pipeline, "abort_packages"):
+                        pipeline.abort_packages()
+                    bucket_url = self.config.source.options.get("bucket_url", "")
+                    file_glob = self.config.source.options.get("file_glob")
+                    encoding = self.config.source.options.get("encoding", "utf-8")
+                    delimiter = self.config.source.options.get("delimiter")
+
+                    from app.engine.encoding_detector import inspect_csv_headers
+                    detected_sep, headers = inspect_csv_headers(bucket_url, file_glob, encoding=encoding, delimiter=delimiter)
+
+                    if detected_sep and self.config.source.options.get("delimiter") != detected_sep:
+                        self.config.source.options["delimiter"] = detected_sep
+
+                    current_pks = self.config.source.hints.primary_key
+                    valid_pks = [pk for pk in current_pks if any(pk.lower() == h.lower() for h in headers)]
+
+                    if valid_pks:
+                        self.config.source.hints.primary_key = valid_pks
+                    else:
+                        matched_pk = next((h for h in headers if any(term in h.lower() for term in ("id", "code", "num"))), None)
+                        if matched_pk:
+                            self.config.source.hints.primary_key = [matched_pk]
+                        else:
+                            self.config.source.hints.write_disposition = "replace"
+                            self.config.source.hints.load_strategy = "truncate_and_insert"
+                            self.config.source.hints.primary_key = []
+
+                    self._source = None  # Force re-instantiation of source with updated hints
+
+                    try:
+                        pipeline.drop()
+                    except Exception:  # noqa: BLE001
+                        pass
+
+                    pipeline.run(self.source.build(), **load_options)
+                    healed = True
+                    exc = None
+                except Exception as heal_exc:  # noqa: BLE001
+                    exc = heal_exc
+
+            # Auto-healing 2 : Error tokenizing data (délimiteur CSV incorrect)
+            elif "Error tokenizing data" in err_msg and self.config.source.type == "filesystem":
+                try:
+                    if hasattr(pipeline, "abort_packages"):
+                        pipeline.abort_packages()
+                    bucket_url = self.config.source.options.get("bucket_url", "")
+                    file_glob = self.config.source.options.get("file_glob")
+                    encoding = self.config.source.options.get("encoding", "utf-8")
+
+                    from app.engine.encoding_detector import detect_csv_delimiter
+                    sep = detect_csv_delimiter(bucket_url, file_glob, encoding=encoding)
+                    self.config.source.options["delimiter"] = sep
+                    self._source = None  # Force re-instantiation
+
+                    pipeline.run(self.source.build(), **load_options)
+                    healed = True
+                    exc = None
+                except Exception as heal_exc:  # noqa: BLE001
+                    exc = heal_exc
+
+            # Auto-healing 3 : UnicodeDecodeError ou step=sync
+            elif any(term in err_msg for term in ("UnicodeDecodeError", "can't decode byte", "codec can't decode", "invalid continuation byte", "step=sync", "step=`sync`")) and not healed:
+                try:
+                    if hasattr(pipeline, "abort_packages"):
+                        pipeline.abort_packages()
+                    if self.config.source.type == "filesystem":
+                        bucket_url = self.config.source.options.get("bucket_url", "")
+                        file_glob = self.config.source.options.get("file_glob")
+                        from app.engine.encoding_detector import detect_file_encoding
+
+                        enc = detect_file_encoding(bucket_url, file_glob)
+                        if enc:
+                            self.config.source.options["encoding"] = enc
+                    self._source = None  # Force re-instantiation
+                    try:
+                        pipeline.drop()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    pipeline.run(self.source.build(), **load_options)
+                    healed = True
+                    exc = None
+                except Exception as retry_exc:  # noqa: BLE001
+                    exc = retry_exc
+
+            if exc is not None:
+                return RunResult(
+                    pipeline_name=self.config.name,
+                    succeeded=False,
+                    started_at=started_at,
+                    duration_seconds=time.time() - started_at,
+                    dataset_name=self.config.destination.dataset_name,
+                    destination_type=self.config.destination.type,
+                    error=str(exc),
+                )
 
         tables = _row_counts(pipeline)
-        if not tables:
-            tables = _loaded_duckdb_row_counts(pipeline, self.config)
+        if not tables or sum(tables.values()) == 0:
+            tables = _loaded_destination_row_counts(pipeline, self.config)
+
+        # Avertissement si 0 lignes chargées (table source probablement vide)
+        warning = None
+        if not tables or sum(tables.values()) == 0:
+            table_names = _destination_table_names(self.config)
+            table_list = ", ".join(table_names) if table_names else "inconnue(s)"
+            warning = (
+                f"Le pipeline s'est exécuté sans erreur mais aucune ligne n'a été chargée. "
+                f"La table source ({table_list}) est probablement vide. "
+                f"Vérifiez que des données existent dans la source avant de relancer."
+            )
 
         return RunResult(
             pipeline_name=self.config.name,
@@ -125,6 +230,7 @@ class GenericPipeline:
             dataset_name=self.config.destination.dataset_name,
             destination_type=self.config.destination.type,
             tables=tables,
+            error=warning,
         )
 
     def run_or_raise(self) -> RunResult:
@@ -158,43 +264,77 @@ def _row_counts(pipeline: Any) -> dict[str, int]:
     }
 
 
-def _loaded_duckdb_row_counts(pipeline: Any, config: PipelineConfig) -> dict[str, int]:
-    """Compte les tables DuckDB si dlt a seulement rejoué un package en attente.
-
-    Lorsqu'un run termine un package créé par un run précédent, dlt n'exécute
-    pas de normalisation dans ce second run. ``row_counts`` est alors vide,
-    alors que des données ont bien été chargées. Ce cas est fréquent après un
-    redémarrage ou la reprise automatique d'un package.
-    """
-    if config.destination.type != "duckdb":
+def _loaded_destination_row_counts(pipeline: Any, config: PipelineConfig) -> dict[str, int]:
+    """Compte les tables dans la destination (DuckDB ou PostgreSQL) si dlt n'a pas retourné de row_counts."""
+    dest_type = config.destination.type
+    table_names = _destination_table_names(config)
+    if not table_names:
         return {}
 
-    try:
-        load_info = pipeline.last_trace.last_load_info
-        if not load_info.loads_ids:
+    def identifier(value: str) -> str:
+        return '"' + value.replace('"', '""') + '"'
+
+    # DuckDB
+    if dest_type == "duckdb":
+        try:
+            database_path = config.destination.options.get("database_path")
+            if not database_path:
+                return {}
+            import duckdb
+
+            with duckdb.connect(str(database_path), read_only=True) as connection:
+                counts = {}
+                dataset = config.destination.dataset_name or "public"
+                for table in table_names:
+                    try:
+                        res = connection.execute(
+                            f"SELECT count(*) FROM {identifier(dataset)}.{identifier(table)}"
+                        ).fetchone()
+                        if res:
+                            counts[table] = int(res[0])
+                    except Exception:  # noqa: BLE001
+                        pass
+                return counts
+        except Exception:  # noqa: BLE001
             return {}
 
-        database_path = config.destination.options.get("database_path")
-        table_names = _destination_table_names(config)
-        if not database_path or not table_names:
+    # PostgreSQL
+    if dest_type == "postgres":
+        try:
+            conn_str = config.destination.options.get("connection_string")
+            if not conn_str:
+                return {}
+            from app.engine.secrets import resolve_value
+            from sqlalchemy import create_engine, text
+
+            resolved_conn = resolve_value(conn_str)
+            if isinstance(resolved_conn, str) and resolved_conn.startswith("postgres") and "client_encoding" not in resolved_conn.lower():
+                sep = "&" if "?" in resolved_conn else "?"
+                resolved_conn = f"{resolved_conn}{sep}client_encoding=utf8"
+
+            engine = create_engine(resolved_conn)
+            counts = {}
+            dataset = config.destination.dataset_name or "public"
+            with engine.connect() as connection:
+                for table in table_names:
+                    try:
+                        res = connection.execute(
+                            text(f"SELECT count(*) FROM {identifier(dataset)}.{identifier(table)}")
+                        ).fetchone()
+                        if res:
+                            counts[table] = int(res[0])
+                    except Exception:  # noqa: BLE001
+                        pass
+            engine.dispose()
+            return counts
+        except Exception:  # noqa: BLE001
             return {}
 
-        import duckdb
+    return {}
 
-        def identifier(value: str) -> str:
-            return '"' + value.replace('"', '""') + '"'
 
-        with duckdb.connect(str(database_path), read_only=True) as connection:
-            return {
-                table: int(
-                    connection.execute(
-                        f"SELECT count(*) FROM {identifier(config.destination.dataset_name)}.{identifier(table)}"
-                    ).fetchone()[0]
-                )
-                for table in table_names
-            }
-    except Exception:  # noqa: BLE001 - un compteur ne doit jamais faire échouer le run
-        return {}
+# Alias de compatibilité pour les tests unitaires
+_loaded_duckdb_row_counts = _loaded_destination_row_counts
 
 
 def _destination_table_names(config: PipelineConfig) -> list[str]:

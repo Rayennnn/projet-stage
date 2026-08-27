@@ -80,16 +80,24 @@ class SQLSource(BaseSource):
             ),
         )
 
+    def _resolve_connection_string(self, conn_str: str) -> str:
+        from app.engine.secrets import resolve_value
+
+        resolved = resolve_value(conn_str)
+        if isinstance(resolved, str) and resolved.startswith("postgres") and "client_encoding" not in resolved.lower():
+            sep = "&" if "?" in resolved else "?"
+            resolved = f"{resolved}{sep}client_encoding=utf8"
+        return resolved
+
     def _build(self, options: dict[str, Any]) -> DltSource:
+        conn_str = self._resolve_connection_string(options["connection_string"])
         kwargs: dict[str, Any] = {
-            "credentials": options["connection_string"],
+            "credentials": conn_str,
             "chunk_size": options.get("chunk_size", 50_000),
             "backend": options.get("backend", "sqlalchemy"),
             "reflection_level": options.get("reflection_level", "full"),
             "include_views": options.get("include_views", False),
         }
-        # `schema=None` et `table_names=None` ont un sens pour dlt (tout
-        # réfléchir), mais seulement si la clé est absente de l'appel.
         if options.get("schema"):
             kwargs["schema"] = options["schema"]
         if options.get("table_names"):
@@ -104,25 +112,49 @@ class SQLSource(BaseSource):
         pas que les credentials sont bons.
         """
         from sqlalchemy import create_engine, text
+        from app.core.errors import ConfigError
 
-        engine = create_engine(options["connection_string"])
+        conn_str = self._resolve_connection_string(options["connection_string"])
+        engine = create_engine(conn_str)
         try:
             with engine.connect() as connection:
                 connection.execute(text("SELECT 1"))
+        except ConfigError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            err_msg = str(exc)
+            if "UnicodeDecodeError" in err_msg or "codec can't decode" in err_msg or "invalid continuation byte" in err_msg:
+                raise ConfigError(
+                    "Échec de connexion SQL (erreur d'authentification ou d'encodage du serveur). "
+                    "Vérifiez les identifiants et le mot de passe dans la chaîne de connexion."
+                ) from exc
+            raise ConfigError(f"Échec de connexion SQL : {exc}") from exc
         finally:
             engine.dispose()
 
     def _discover(self, options: dict[str, Any]) -> Discovery:
         """Réfléchit le schéma pour proposer les tables réellement présentes."""
         from sqlalchemy import create_engine, inspect
+        from app.core.errors import ConfigError
 
-        engine = create_engine(options["connection_string"])
+        conn_str = self._resolve_connection_string(options["connection_string"])
+        engine = create_engine(conn_str)
         try:
             inspector = inspect(engine)
             schema = options.get("schema") or None
             names = sorted(inspector.get_table_names(schema=schema))
             if options.get("include_views"):
                 names = sorted(names + inspector.get_view_names(schema=schema))
+        except ConfigError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            err_msg = str(exc)
+            if "UnicodeDecodeError" in err_msg or "codec can't decode" in err_msg or "invalid continuation byte" in err_msg:
+                raise ConfigError(
+                    "Échec de découverte des tables SQL (erreur d'authentification ou d'encodage). "
+                    "Vérifiez les identifiants et le mot de passe."
+                ) from exc
+            raise ConfigError(f"Échec de découverte SQL : {exc}") from exc
         finally:
             engine.dispose()
 

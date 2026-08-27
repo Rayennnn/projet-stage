@@ -141,6 +141,25 @@ def analyze_run_error(
             "Ajoutez une clé unique (ex. `[\"id\"]`) ou passez en append/replace.",
         )
 
+    # --- Format de connexion invalide (dlt ConnectionStringCredentials) ---
+    if "connectionstringcredentials" in lower and "cannot parse" in lower:
+        field = "destination.options.connection_string" if "destination" in lower else "source.options.connection_string"
+        add(
+            field,
+            "La chaîne de connexion ne respecte pas le format attendu par dlt.",
+            "Le format doit être : `driver://username:password@host:port/database`. Vérifiez qu'il n'y a pas de caractères spéciaux non encodés dans le mot de passe.",
+        )
+
+    # --- Variable d'environnement manquante (détection par message FR du moteur) ---
+    if "variable d'environnement" in lower and "n'est pas définie" in lower:
+        var_match = re.search(r"'([A-Za-z_][A-Za-z0-9_]*)'", run_error)
+        var_name = var_match.group(1) if var_match else "<NOM_VARIABLE>"
+        add(
+            "destination.options.connection_string" if "destination" in lower or source_type != "sql" else "source.options.connection_string",
+            f"La variable d'environnement `{var_name}` n'est pas définie sur le serveur.",
+            f"Ajoutez `{var_name}=votre_valeur` dans le fichier `backend/.env` puis redémarrez le serveur.",
+        )
+
     # --- Connexion source ---
     if "invalid literal for int()" in lower and "port" in lower:
         add(
@@ -202,19 +221,77 @@ def analyze_run_error(
         )
 
     # --- Fichiers ---
-    if "utf-8" in lower and ("codec can't decode" in lower or "invalid continuation byte" in lower):
+    if ("utf-8" in lower or "codec" in lower) and ("codec can't decode" in lower or "invalid continuation byte" in lower or "unicodedecodeerror" in lower):
+        if source_type == "filesystem":
+            detected = _detect_encoding_from_config(config)
+            if detected:
+                add(
+                    "source.options.encoding",
+                    f"Erreur d'encodage UTF-8. Encodage détecté automatiquement : {detected}.",
+                    f"L'encodage '{detected}' a été détecté dans le fichier source. "
+                    f"Il sera appliqué automatiquement.",
+                )
+            else:
+                add(
+                    "source.options.encoding",
+                    "Erreur d'encodage UTF-8 (certains caractères ne peuvent pas être décodés).",
+                    "Spécifiez un encodage qui supporte les accents français (ex: 'latin-1' ou 'cp1252') dans les options de la source.",
+                )
+        else:
+            add(
+                "source.options.connection_string",
+                "Erreur d'authentification ou d'encodage du serveur SQL.",
+                "Vérifiez que la mot de passe et la chaîne de connexion sont corrects, et que les variables d'environnement (${POSTGRESQL_PASSWORD}) sont bien définies.",
+            )
+    elif "tokenizing data" in lower or ("expected" in lower and "fields" in lower and "line" in lower):
         if source_type == "filesystem":
             add(
-                "source.options.encoding",
-                "Erreur d'encodage UTF-8 (certains caractères comme 'é' ne peuvent pas être décodés).",
-                "Spécifiez un encodage qui supporte les accents français (ex: 'latin1' ou 'cp1252') dans les options de la source.",
+                "source.options.delimiter",
+                "Erreur de lecture du fichier CSV (nombre de colonnes inattendu ou problème de délimiteur).",
+                "Spécifiez le bon délimiteur de colonnes (ex: ';' au lieu de ',' par défaut) dans les options de la source.",
             )
-    elif source_type == "filesystem" and any(token in lower for token in ("file not found", "no such file", "bucket", "path", "fichier")):
-        add(
-            "source.options.bucket_url",
-            "Le chemin ou le bucket source est introuvable.",
-            "Vérifiez `bucket_url`, les droits d'accès et le format (`file://`, `s3://`…).",
+    elif source_type == "filesystem" and any(
+        token in lower
+        for token in ("file not found", "no such file", "bucket", "path", "fichier", "file_glob")
+    ):
+        bucket_url = str(_source_option(config, "bucket_url") or "")
+        from app.engine.sources.filesystem_source import (
+            find_local_source_file,
+            normalize_filesystem_bucket_url,
         )
+
+        fixed_url = normalize_filesystem_bucket_url(bucket_url) if bucket_url else bucket_url
+        matched = find_local_source_file(
+            bucket_url,
+            file_glob=str(_source_option(config, "file_glob") or "") or None,
+            table_name=str(_source_option(config, "table_name") or "") or None,
+            file_format=str(_source_option(config, "file_format") or "csv"),
+        )
+        if "aucun fichier ne correspond" in lower or matched is not None:
+            if matched is not None:
+                add(
+                    "source.options.file_glob",
+                    f"Le fichier « {matched.name} » est bien dans le dossier, mais le motif de fichiers ne le visait pas.",
+                    f"Utilisez `file_glob: **/{matched.name}`.",
+                )
+            else:
+                add(
+                    "source.options.file_glob",
+                    "Le motif de fichiers ne correspond à aucun fichier du dossier (le dossier lui-même est peut-être correct).",
+                    "Vérifiez `file_glob` (ex. `**/clients_test_utf8.csv` ou `**/*.csv`) plutôt que de changer le dossier.",
+                )
+        if bucket_url and fixed_url != bucket_url:
+            add(
+                "source.options.bucket_url",
+                "L'URL locale Windows est mal formée (file://C:/ au lieu de file:///C:/).",
+                f"Utilisez trois slashs : `{fixed_url}`.",
+            )
+        elif "aucun fichier ne correspond" not in lower and matched is None:
+            add(
+                "source.options.bucket_url",
+                "Le chemin ou le bucket source est introuvable.",
+                "Vérifiez `bucket_url`, les droits d'accès et le format (`file:///C:/...` sur Windows, `s3://`…).",
+            )
 
     # --- Destination ---
     if any(token in lower for token in ("dataset", "schema", "destination", "duckdb", "postgres", "bigquery", "snowflake")):
@@ -242,6 +319,16 @@ def analyze_run_error(
         )
 
     return suggestions
+
+
+def _detect_encoding_from_config(config: dict[str, Any] | None) -> str | None:
+    if not config:
+        return None
+    try:
+        from app.engine.encoding_detector import detect_encoding_for_config
+        return detect_encoding_for_config(config)
+    except Exception:
+        return None
 
 
 def _ensure_section(parent: dict[str, Any], key: str) -> dict[str, Any]:
@@ -285,6 +372,7 @@ def apply_heuristic_fixes(
         elif field == "source.options.connection_string":
             conn_str = source_options.get("connection_string")
             if isinstance(conn_str, str):
+                # Fix literal 'port' placeholder
                 if ":port" in conn_str:
                     if conn_str.startswith("postgresql"):
                         conn_str = conn_str.replace(":port", ":5432")
@@ -292,14 +380,52 @@ def apply_heuristic_fixes(
                         conn_str = conn_str.replace(":port", ":3306")
                     elif conn_str.startswith("mssql"):
                         conn_str = conn_str.replace(":port", ":1433")
+                    else:
+                        conn_str = conn_str.replace(":port", ":5432")
+                # Fix literal 'host' placeholder
                 if "@host:" in conn_str:
                     conn_str = conn_str.replace("@host:", "@localhost:")
                 elif "@host/" in conn_str:
                     conn_str = conn_str.replace("@host/", "@localhost/")
+                # Fix literal 'database' placeholder
+                if "/database" in conn_str and not conn_str.endswith("/database"):
+                    pass  # Keep it if it looks like a real name
+                elif conn_str.endswith("/database"):
+                    conn_str = conn_str[:-9] + "/mydb"
                 source_options["connection_string"] = conn_str
         elif field == "source.options.encoding":
-            source_options["encoding"] = "latin1"
-    return fixed
+            detected = _detect_encoding_from_config(fixed)
+            source_options["encoding"] = detected or "utf-8-sig"
+        elif field == "source.options.delimiter":
+            source_options["delimiter"] = ";"
+        elif field == "source.options.bucket_url":
+            url = source_options.get("bucket_url")
+            if isinstance(url, str) and url.strip():
+                from app.engine.sources.filesystem_source import normalize_filesystem_bucket_url
+
+                source_options["bucket_url"] = normalize_filesystem_bucket_url(url)
+        elif field == "source.options.file_glob":
+            from app.engine.sources.filesystem_source import find_local_source_file, resolve_filesystem_file_glob
+
+            match = find_local_source_file(
+                str(source_options.get("bucket_url") or ""),
+                file_glob=str(source_options.get("file_glob") or "") or None,
+                table_name=str(source_options.get("table_name") or "") or None,
+                file_format=str(source_options.get("file_format") or "csv"),
+            )
+            if match is not None:
+                source_options["file_glob"] = f"**/{match.name}"
+            else:
+                source_options["file_glob"] = resolve_filesystem_file_glob(source_options)
+
+    # Nettoyer les options spécifiques aux fichiers si la source n'est pas filesystem
+    if source.get("type") != "filesystem":
+        for key in ("encoding", "delimiter", "file_glob", "file_format", "bucket_url"):
+            source_options.pop(key, None)
+
+    from app.domain.nl_pipeline_state import normalize_extracted_config
+
+    return normalize_extracted_config(fixed)
 
 
 

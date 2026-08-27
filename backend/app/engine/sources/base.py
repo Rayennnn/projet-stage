@@ -19,7 +19,7 @@ import dlt
 from dlt.extract.source import DltSource
 
 from app.core.errors import ConnectionTestError
-from app.engine.config import AdapterConfig, SourceHints
+from app.engine.config import AdapterConfig, SourceHints, dlt_write_disposition
 from app.engine.options import OptionSchema, validate_options
 from app.engine.secrets import resolve_options
 
@@ -131,7 +131,7 @@ class BaseSource(ABC):
         garantit que les trois connecteurs se comportent identiquement, sans
         que chacun ait à y penser.
         """
-        hints: dict[str, Any] = {"write_disposition": self.hints.write_disposition}
+        hints: dict[str, Any] = {"write_disposition": dlt_write_disposition(self.hints)}
 
         if self.hints.primary_key:
             hints["primary_key"] = list(self.hints.primary_key)

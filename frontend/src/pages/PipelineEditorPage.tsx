@@ -16,6 +16,7 @@ import {
   type PipelineConfig,
   type SourceHints,
   type WriteDisposition,
+  type LoadStrategy,
 } from "../api/types";
 import { DiscoveryPanel } from "../components/DiscoveryPanel";
 import { OptionFields, defaultsFor } from "../components/OptionFields";
@@ -25,8 +26,15 @@ import { toYaml } from "../lib/yaml";
 
 const EMPTY_HINTS: SourceHints = {
   write_disposition: "append",
+  load_strategy: "insert_only",
   primary_key: [],
   incremental: null,
+};
+
+const DEFAULT_LOAD_STRATEGY: Record<WriteDisposition, LoadStrategy> = {
+  append: "insert_only",
+  merge: "delete_insert",
+  replace: "truncate_and_insert",
 };
 
 export function PipelineEditorPage() {
@@ -68,7 +76,14 @@ export function PipelineEditorPage() {
       setDescription(config.description);
       setSourceType(config.source.type);
       setSourceOptions(config.source.options);
-      setHints(config.source.hints);
+      setHints({
+        write_disposition: config.source.hints.write_disposition,
+        load_strategy:
+          config.source.hints.load_strategy ??
+          DEFAULT_LOAD_STRATEGY[config.source.hints.write_disposition],
+        primary_key: config.source.hints.primary_key ?? [],
+        incremental: config.source.hints.incremental ?? null,
+      });
       setDestinationType(config.destination.type);
       setDatasetName(config.destination.dataset_name);
       setDestinationOptions(config.destination.options);
@@ -343,12 +358,14 @@ export function PipelineEditorPage() {
                     id="write-disposition"
                     className="select"
                     value={hints.write_disposition}
-                    onChange={(event) =>
+                    onChange={(event) => {
+                      const next = event.target.value as WriteDisposition;
                       setHints((current) => ({
                         ...current,
-                        write_disposition: event.target.value as WriteDisposition,
-                      }))
-                    }
+                        write_disposition: next,
+                        load_strategy: DEFAULT_LOAD_STRATEGY[next],
+                      }));
+                    }}
                   >
                     {catalog.write_dispositions.map((mode) => (
                       <option key={mode} value={mode}>
@@ -358,6 +375,47 @@ export function PipelineEditorPage() {
                   </select>
                   <span className="field__help">
                     merge met à jour les lignes existantes ; il exige une clé.
+                  </span>
+                </div>
+
+                <div className="field">
+                  <span className="field__label" id="load-strategy-label">
+                    Type de chargement
+                  </span>
+                  <div
+                    className="strategy-tabs"
+                    role="tablist"
+                    aria-labelledby="load-strategy-label"
+                  >
+                    {(catalog.load_strategies?.[hints.write_disposition] ?? []).map(
+                      (option) => {
+                        const selected = hints.load_strategy === option.value;
+                        return (
+                          <button
+                            key={option.value}
+                            type="button"
+                            role="tab"
+                            aria-selected={selected}
+                            className="strategy-tabs__tab"
+                            data-active={selected ? "true" : undefined}
+                            title={option.description}
+                            onClick={() =>
+                              setHints((current) => ({
+                                ...current,
+                                load_strategy: option.value,
+                              }))
+                            }
+                          >
+                            {option.label}
+                          </button>
+                        );
+                      },
+                    )}
+                  </div>
+                  <span className="field__help">
+                    {(catalog.load_strategies?.[hints.write_disposition] ?? []).find(
+                      (option) => option.value === hints.load_strategy,
+                    )?.description ?? "Choisissez le sous-type adapté au volume et à la mise à jour."}
                   </span>
                 </div>
 
@@ -562,6 +620,7 @@ function stripEmpty(config: PipelineConfig): unknown {
       options: clean(config.source.options),
       hints: {
         write_disposition: config.source.hints.write_disposition,
+        load_strategy: config.source.hints.load_strategy,
         ...(config.source.hints.primary_key.length
           ? { primary_key: config.source.hints.primary_key }
           : {}),

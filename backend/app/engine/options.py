@@ -34,6 +34,7 @@ class OptionField:
     choices: tuple[str, ...] = ()
     secret: bool = False
     placeholder: str | None = None
+    essential: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         """Représentation transmise au frontend pour construire le champ."""
@@ -47,6 +48,7 @@ class OptionField:
             "choices": list(self.choices),
             "secret": self.secret,
             "placeholder": self.placeholder,
+            "essential": self.essential,
         }
 
 

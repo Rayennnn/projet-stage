@@ -112,6 +112,55 @@ class TestFilesystemSource:
         with pytest.raises(ConnectionTestError):
             source.test_connection()
 
+    def test_file_url_windows_two_slashes_trouve_le_fichier(
+        self, csv_directory: Path
+    ) -> None:
+        from app.engine.sources.filesystem_source import normalize_filesystem_bucket_url
+
+        good = csv_directory.as_uri()
+        # Path.as_uri() → file:///C:/... ; la forme LLM fréquente est file://C:/...
+        bad = good.replace("file:///", "file://", 1) if good.startswith("file:///") else good
+        assert normalize_filesystem_bucket_url(bad) == good or normalize_filesystem_bucket_url(bad).rstrip("/") == good.rstrip("/")
+        source = FilesystemSource(
+            options={
+                "bucket_url": bad,
+                "file_format": "csv",
+                "file_glob": "ventes_2026_01*",
+                "table_name": "ventes",
+            }
+        )
+        source.test_connection()
+
+    def test_identifie_le_fichier_par_nom_de_table(self, tmp_path: Path) -> None:
+        folder = tmp_path / "input"
+        folder.mkdir()
+        (folder / "clients.csv").write_text("id\n1\n", encoding="utf-8")
+        (folder / "clients_test_utf8.csv").write_text("id\n2\n", encoding="utf-8")
+        source = FilesystemSource(
+            options={
+                "bucket_url": str(folder.as_uri()).replace("file:///", "file://", 1),
+                "file_format": "csv",
+                "file_glob": "clients_test_utf8*",
+                "table_name": "clients_test_utf8",
+            }
+        )
+        source.test_connection()
+        from app.engine.sources.filesystem_source import resolve_filesystem_file_glob
+
+        assert resolve_filesystem_file_glob(source.resolved_options()) == "**/clients_test_utf8.csv"
+
+    def test_normalize_windows_file_url(self) -> None:
+        from app.engine.sources.filesystem_source import normalize_filesystem_bucket_url
+
+        assert (
+            normalize_filesystem_bucket_url("file://C:/Users/MSI/data/input/")
+            == "file:///C:/Users/MSI/data/input/"
+        )
+        assert (
+            normalize_filesystem_bucket_url("file:///C:/Users/MSI/data/input/")
+            == "file:///C:/Users/MSI/data/input/"
+        )
+
 
 class TestRestAPISource:
     base_options = {

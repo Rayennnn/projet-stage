@@ -29,7 +29,7 @@ def test_human_in_the_loop_interrupt_and_sqlite_checkpoint(monkeypatch) -> None:
     thread_id = "test_hil_thread_1"
 
     # Premier passage : l'extraction et la validation se déroulent, puis le noeud human_approval déclenche l'interruption
-    res1 = service.chat("Ingérer les clients SQLite vers DuckDB", thread_id=thread_id)
+    res1 = service.chat("Ingérer les clients SQLite vers DuckDB en mode append", thread_id=thread_id)
 
     # Vérification que le graphe est interrompu pour validation humaine
     assert "__interrupt__" in res1

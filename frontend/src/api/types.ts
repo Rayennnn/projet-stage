@@ -24,6 +24,7 @@ export interface OptionField {
   choices: string[];
   secret: boolean;
   placeholder: string | null;
+  essential?: boolean;
 }
 
 export interface DiscoveryCapability {
@@ -59,10 +60,26 @@ export interface Catalog {
   sources: TypeEntry[];
   destinations: TypeEntry[];
   write_dispositions: WriteDisposition[];
+  load_strategies: Record<WriteDisposition, LoadStrategyOption[]>;
   hints_defaults: SourceHints;
 }
 
 export type WriteDisposition = "append" | "replace" | "merge";
+
+export type LoadStrategy =
+  | "insert_only"
+  | "delete_insert"
+  | "scd2"
+  | "upsert"
+  | "truncate_and_insert"
+  | "insert_from_staging"
+  | "staging_optimized";
+
+export interface LoadStrategyOption {
+  value: LoadStrategy;
+  label: string;
+  description: string;
+}
 
 export interface IncrementalHint {
   cursor_path: string;
@@ -71,6 +88,7 @@ export interface IncrementalHint {
 
 export interface SourceHints {
   write_disposition: WriteDisposition;
+  load_strategy: LoadStrategy;
   primary_key: string[];
   incremental: IncrementalHint | null;
 }
