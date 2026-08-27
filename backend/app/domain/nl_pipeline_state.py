@@ -259,6 +259,7 @@ def normalize_extracted_config(candidate: dict[str, Any], message: str = "") -> 
     _normalize_load_strategy(normalized)
     _fix_placeholder_connection_string(normalized)
     _normalize_filesystem_bucket_url(normalized)
+    _drop_connection_string_bucket_url(normalized)
     _normalize_filesystem_file_glob(normalized, message)
     _apply_user_deletion_requests(normalized, message)
     _ensure_pipeline_name_and_description(normalized)
@@ -383,6 +384,29 @@ def _rescue_explicit_table_names(normalized: dict[str, Any], message: str = "") 
         options["_explicit_resource_name"] = explicit
 
 
+_CONNECTION_SCHEME_REGEX = re.compile(
+    r"(?:postgresql|postgres|mysql|mssql|snowflake|redshift|bigquery|oracle)(?:\+\w+)?://",
+    re.IGNORECASE,
+)
+_CREDENTIALS_HOST_REGEX = re.compile(r"@[\w.-]+(?::\d+)?(?:[/?]|$)")
+
+
+def looks_like_connection_string(value: Any) -> bool:
+    """Dit si une valeur est une URL de base de données plutôt qu'un chemin de fichier.
+
+    Le LLM recopie parfois la chaîne de connexion de la destination dans
+    ``bucket_url`` (ex. ``file:///C:${DB_PASSWORD}@localhost:5432/postgres``) :
+    la source filesystem cherche alors des CSV dans une URL qui n'en contient
+    pas.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return False
+    text = value.strip()
+    return bool(
+        _CONNECTION_SCHEME_REGEX.search(text) or _CREDENTIALS_HOST_REGEX.search(text)
+    )
+
+
 _PATH_URI_REGEX = re.compile(
     r"(?:file:///[a-zA-Z]:[^\s\"'`]+|[a-zA-Z]:[/\\][^\s\"'`]+|file://[^\s\"'`]+|s3://[^\s\"'`]+|gs://[^\s\"'`]+|/(?:[a-zA-Z0-9._-]+/)+[^\s\"'`]*)",
     re.IGNORECASE,
@@ -392,13 +416,13 @@ _PATH_URI_REGEX = re.compile(
 def _explicit_bucket_url_from_message(message: str) -> str | None:
     if not message or not message.strip():
         return None
-    match = _PATH_URI_REGEX.search(message)
-    if match:
+    for match in _PATH_URI_REGEX.finditer(message):
         raw_url = match.group(0).strip().rstrip(".,;")
-        if raw_url:
-            from app.engine.sources.filesystem_source import normalize_filesystem_bucket_url
+        if not raw_url or looks_like_connection_string(raw_url):
+            continue
+        from app.engine.sources.filesystem_source import normalize_filesystem_bucket_url
 
-            return normalize_filesystem_bucket_url(raw_url)
+        return normalize_filesystem_bucket_url(raw_url)
     return None
 
 
@@ -757,6 +781,20 @@ def _normalize_filesystem_bucket_url(normalized: dict[str, Any]) -> None:
     from app.engine.sources.filesystem_source import normalize_filesystem_bucket_url
 
     options["bucket_url"] = normalize_filesystem_bucket_url(url)
+
+
+def _drop_connection_string_bucket_url(normalized: dict[str, Any]) -> None:
+    """Écarte un ``bucket_url`` qui est en réalité une URL de base de données.
+
+    Mieux vaut redemander le chemin du fichier que de lancer un pipeline qui
+    échouera à l'exécution sur « aucun fichier ne correspond ».
+    """
+    source = _section(normalized, "source")
+    if source.get("type") != "filesystem":
+        return
+    options = _section(source, "options")
+    if looks_like_connection_string(options.get("bucket_url")):
+        options.pop("bucket_url")
 
 
 def _normalize_filesystem_file_glob(normalized: dict[str, Any], message: str = "") -> None:

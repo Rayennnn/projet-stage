@@ -319,3 +319,66 @@ def test_is_fix_confirmation() -> None:
 def test_is_auto_analyze_message() -> None:
     assert is_auto_analyze_message("__AUTO_ANALYZE__")
     assert not is_auto_analyze_message("analyse l'erreur")
+
+
+_DB_URL_AS_SOURCE_MESSAGE = (
+    "Crée un pipeline pour charger des données depuis un fichier CSV vers PostgreSQL.\n"
+    "- Fichier source : file:///C:${DB_PASSWORD}@localhost:5432/postgres\n"
+    "- Nom du dataset destination : staging\n"
+    "- Nom de la table destination : clients\n"
+    "- Mode de chargement : merge\n"
+    "- Clé primaire : id"
+)
+
+
+def test_db_url_given_as_source_path_is_not_used_as_bucket_url(monkeypatch) -> None:
+    answer = {
+        "source": {
+            "type": "filesystem",
+            "options": {
+                "bucket_url": "file:///C:${DB_PASSWORD}@localhost:5432/postgres",
+                "file_format": "csv",
+                "table_name": "clients",
+            },
+            "hints": {"write_disposition": "merge", "primary_key": ["id"]},
+        },
+        "destination": {"type": "postgres", "dataset_name": "staging", "options": {}},
+    }
+    result = _service(monkeypatch, answer).generate(_DB_URL_AS_SOURCE_MESSAGE)
+
+    bucket_url = result["config"]["source"]["options"].get("bucket_url", "")
+    assert "localhost:5432" not in bucket_url
+    assert result["missing_fields"] == ["source.options.bucket_url"]
+    assert result["yaml"] is None
+    assert (
+        result["config"]["destination"]["options"]["connection_string"]
+        == "postgresql://postgres:${DB_PASSWORD}@localhost:5432/postgres"
+    )
+
+
+def test_looks_like_connection_string_spares_real_paths() -> None:
+    from app.domain.nl_pipeline_state import looks_like_connection_string
+
+    assert looks_like_connection_string("file:///C:${DB_PASSWORD}@localhost:5432/postgres")
+    assert looks_like_connection_string("postgresql://postgres:pwd@db:5432/app")
+    assert not looks_like_connection_string("file:///C:/data/input/clients.csv")
+    assert not looks_like_connection_string("s3://mon-bucket/exports/")
+
+
+def test_missing_csv_is_a_config_error_even_with_secret_reference() -> None:
+    from app.domain.error_suggestions import classify_error
+
+    assert (
+        classify_error(
+            "Aucun fichier ne correspond à **/*.csv dans "
+            "file:///C:${DB_PASSWORD}@localhost:5432/postgres."
+        )
+        == "config"
+    )
+    assert (
+        classify_error(
+            "La variable d'environnement 'POSTGRESQL_PASSWORD' est référencée "
+            "dans la configuration mais n'est pas définie."
+        )
+        == "environment"
+    )

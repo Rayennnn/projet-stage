@@ -470,8 +470,19 @@ _ENV_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 ]
 
 
+_CONFIG_PATTERNS: list[re.Pattern[str]] = [
+    # Motif de fichiers qui n'attrape rien : c'est le bucket_url ou le glob qui
+    # est faux, même quand le chemin fautif contient une référence ${VAR}.
+    re.compile(r"aucun fichier ne correspond|no files? (found|match)", re.I),
+    re.compile(r"file not found|no such file", re.I),
+]
+
+
 def classify_error(run_error: str, config: dict[str, Any] | None = None) -> Literal["config", "environment"]:
     """Détermine si l'erreur est corrigeable par l'IA (config) ou nécessite une action manuelle (environnement)."""
+    for pattern in _CONFIG_PATTERNS:
+        if pattern.search(run_error):
+            return "config"
     for pattern, _ in _ENV_PATTERNS:
         if pattern.search(run_error):
             return "environment"
